@@ -24,6 +24,32 @@ directly, alongside Alembic's own entry:
 Pin this to a tag once DixScript-Rust cuts one for the mdix Unity package —
 tracking a branch head is fine for now, not for a shipped build.
 
+## Testing a mixture
+
+No scene or Play Mode needed.
+
+1. In the Project window: **Create > MidManStudio > Alembic > Mixture Test**.
+2. In **Ingredients**, type element symbols and how many atoms of each. The
+   new asset starts as 20 H and 10 O.
+3. Press **Run Test**. The box below lists what came out, for example
+   `9 x H2O`, and the Console gets the same text.
+
+Each asset keeps its own ingredients and settings, so make one per mixture.
+
+| Setting | What it does |
+|---|---|
+| Mode | `Proximity` is the old rule. `BondLimits` stops each element at its usual number of bonds. `StrongerBondsWin` also swaps weak bonds for stronger ones. |
+| Heat To K | Heats for the first half, then cools. `0` for no heating. |
+| Temperature K | Where the mixture settles. |
+| Steps, Runs | How long each run is and how many to add together. |
+| Bond Limits, Bond Energies | Replace a built-in value for this test only. |
+
+The same test can be called from code with `MixtureRunner.Run`.
+
+If it reports that the native library is older than the bindings, run the
+**Build Rust Native Chemistry Libs** workflow, pull, and restart the Editor
+(Unity keeps a loaded native plugin until it restarts).
+
 ## Status
 
 `Runtime/Core` (the full `ChemistryLib` FFI layer), `Runtime/Adapters`

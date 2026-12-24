@@ -77,6 +77,7 @@
 mod simulation;
 mod spatial_hash;
 mod element_data;
+mod bond_data;
 mod fx_hash;
 
 pub use simulation::*;
@@ -629,6 +630,87 @@ pub unsafe extern "C" fn chem_clear_suppression_in_radius(ctx: *mut SimContext, 
 pub unsafe extern "C" fn chem_set_max_bond_order(ctx: *mut SimContext, max_order: u8) {
     let ctx = &mut *ctx;
     simulation::set_max_bond_order(ctx, max_order);
+}
+
+// ── Opt-in chemistry rules ────────────────────────────────────────────────
+//
+// All off on a new context. See `simulation/reaction.rs`.
+
+/// How bonds are made: 0 anything in range (default), 1 the same but an atom
+/// stops at its bond limit, 2 limits plus "stronger bonds win". Higher values
+/// are clamped to 2.
+#[no_mangle]
+pub unsafe extern "C" fn chem_set_bonding_mode(ctx: *mut SimContext, mode: u8) {
+    simulation::set_bonding_mode(&mut *ctx, mode);
+}
+
+/// Override one element's bond limit for this context. 255 means no limit.
+#[no_mangle]
+pub unsafe extern "C" fn chem_set_element_bond_limit(
+    ctx: *mut SimContext,
+    atomic_number: i32,
+    max_bonds: u8,
+) {
+    simulation::set_element_bond_limit(&mut *ctx, atomic_number, max_bonds);
+}
+
+/// The bond limit in force for an element in this context.
+#[no_mangle]
+pub unsafe extern "C" fn chem_element_bond_limit(
+    ctx: *const SimContext,
+    atomic_number: i32,
+) -> u8 {
+    simulation::element_bond_limit(&*ctx, atomic_number)
+}
+
+/// Override the energy (kJ/mol) of a bond of `order` between two elements.
+/// Zero or less goes back to the built-in value.
+#[no_mangle]
+pub unsafe extern "C" fn chem_set_bond_energy(
+    ctx: *mut SimContext,
+    atomic_number_a: i32,
+    atomic_number_b: i32,
+    order: u8,
+    kj_per_mol: f32,
+) {
+    simulation::set_bond_energy(&mut *ctx, atomic_number_a, atomic_number_b, order, kj_per_mol);
+}
+
+/// Sum of the energy of every bond, kJ/mol. The rise between two calls is
+/// the energy a reaction gave out. Reads only, works in every mode.
+#[no_mangle]
+pub unsafe extern "C" fn chem_bond_energy_total(ctx: *const SimContext) -> f32 {
+    simulation::bond_energy_total(&*ctx)
+}
+
+/// Keep atoms inside a sphere (a flask). A radius of zero or less removes it.
+#[no_mangle]
+pub unsafe extern "C" fn chem_set_walls(
+    ctx: *mut SimContext,
+    x: f32,
+    y: f32,
+    z: f32,
+    radius: f32,
+) {
+    simulation::set_walls(&mut *ctx, [x, y, z], radius);
+}
+
+/// Pull the temperature towards `temperature_k` with time constant `tau_fs`
+/// (0 uses 50 fs). A temperature of zero or less switches the thermostat off.
+#[no_mangle]
+pub unsafe extern "C" fn chem_set_thermostat(
+    ctx: *mut SimContext,
+    temperature_k: f32,
+    tau_fs: f32,
+) {
+    simulation::set_thermostat(&mut *ctx, temperature_k, tau_fs);
+}
+
+/// Let heat break bonds, at this many attempts per femtosecond (0 is off).
+/// Works only while the thermostat is on.
+#[no_mangle]
+pub unsafe extern "C" fn chem_set_heat_breaking(ctx: *mut SimContext, attempts_per_fs: f32) {
+    simulation::set_heat_breaking(&mut *ctx, attempts_per_fs);
 }
 
 /// `AtomState` size validation. Call from C# `ValidateStructSizes()`.

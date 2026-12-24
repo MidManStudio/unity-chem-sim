@@ -33,6 +33,40 @@ in the package uses DllImport directly.
   own stated reasons for keeping `Vector3`/`float3` out of the
   explicit-layout structs themselves).
 - Added `chem_set_max_bond_order`.
+- Added `ChemBondingMode`, `SetBondingMode` and the bindings for the
+  opt-in rules (bond limits, bond energies, total bond energy, walls,
+  thermostat, heat breaking). They need a native library built from the
+  matching source.
+
+### `Runtime/Core/MixtureTest.cs`
+**What it does:** `MixtureRunner.Run` puts a list of ingredients in a
+private context, steps it and counts the bonded groups. No scene or Play
+Mode is needed.
+
+**Decisions:**
+- Defaults are "stronger bonds win", a flask, 20,000 steps of 1 fs, five
+  runs, and heating to 2500 K for the first half before cooling to 300 K.
+- Product formulas list elements in ingredient order, so `H, O` reads as
+  `H2O`. A solid shows as one large group, for example `Fe12O18`.
+- Seeds are mixed before use, so small seeds behave normally.
+- An old native library is reported as a clear error instead of a raw
+  `EntryPointNotFoundException`.
+- Capped at 2000 atoms.
+
+**Tests:** no Unity test yet. The file was compiled with .NET 8 against
+stand-in Unity types and run against the Linux library, including unknown
+element, empty list, too many atoms and cancel.
+
+### `Editor/AlembicMixtureTest.cs`
+**What it does:** A saved mixture test asset (ingredients and settings),
+created from Assets > Create > MidManStudio > Alembic > Mixture Test.
+
+### `Editor/AlembicMixtureTestInspector.cs`
+**What it does:** Adds the Run Test button, progress bar and result box.
+
+**Decisions:**
+- Runs on the editor's main thread with a cancel button. Very large tests
+  will hold the editor until done or cancelled.
 
 ### `Samples~/Playground/AlembicPlaygroundConfig.cs`
 **What it does:** ScriptableObject scenario data for the Playground sample
@@ -81,6 +115,11 @@ workflows already covered in chemistry_core's own doc file — this
 package's C# has no separate CI of its own yet.
 
 ## Fixes and Problems
+
+### `Runtime/Core/MixtureTest.cs`
+- Not yet run inside the Unity Editor.
+- A mixture that only forms under special conditions may not appear; the
+  simulation is a game approximation, not a chemistry predictor.
 
 ### `Samples~/Playground/AlembicPlaygroundController.cs`
 - Random-cloud spawn had no minimum inter-atom spacing and used unseeded

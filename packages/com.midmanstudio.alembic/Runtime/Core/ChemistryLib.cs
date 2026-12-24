@@ -225,6 +225,19 @@ namespace MidManStudio.Alembic.Core
         public float ElectronAffinityKjMol;
     }
 
+    /// <summary>
+    /// How a context decides which atoms bond.
+    /// </summary>
+    public enum ChemBondingMode : byte
+    {
+        /// <summary>Any two reactive atoms in range bond, with no limit per atom.</summary>
+        Proximity = 0,
+        /// <summary>Each element stops at its bond limit.</summary>
+        BondLimits = 1,
+        /// <summary>Bond limits, and a weaker bond gives way when swapping raises the total bond energy.</summary>
+        StrongerBondsWin = 2,
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     //  P/Invoke bindings
     // ─────────────────────────────────────────────────────────────────────────
@@ -344,7 +357,7 @@ namespace MidManStudio.Alembic.Core
         /// How many bonds this atom currently holds. 0 for a stale handle or
         /// an unbonded atom — same "nothing there" value either way,
         /// deliberately not distinguished. Bonds are unbounded per atom
-        /// (chemistry_core's own simulation.rs docs cover why) — iterate
+        /// unless a bond-limit mode is chosen with <see cref="SetBondingMode"/> — iterate
         /// <c>0..ChemBondCount(...)</c> with <see cref="TryGetBondPartner"/>
         /// / <see cref="TryGetBondGeometry"/> to walk every one.
         /// </summary>
@@ -442,6 +455,37 @@ namespace MidManStudio.Alembic.Core
 
         /// <summary>Raise or lower the ceiling Pass 2 can upgrade an already-bonded pair's order to (1-3, clamped; default 1 -- upgrades off). See <c>BondParams.max_bond_order</c>'s own Rust-side doc.</summary>
         [DllImport(DLL)] public static extern void chem_set_max_bond_order(IntPtr ctx, byte maxOrder);
+
+        // ── Optional reaction rules (all off on a new context) ──────────────
+        //
+        // A context that never calls these behaves as it did before they
+        // existed. They need a native library built from a matching source;
+        // an older one throws EntryPointNotFoundException on first use.
+
+        [DllImport(DLL)] private static extern void chem_set_bonding_mode(IntPtr ctx, byte mode);
+        /// <summary>Choose how bonds form. See <see cref="ChemBondingMode"/>.</summary>
+        public static void SetBondingMode(IntPtr ctx, ChemBondingMode mode) => chem_set_bonding_mode(ctx, (byte)mode);
+
+        /// <summary>Override one element's bond limit for this context. 255 means no limit.</summary>
+        [DllImport(DLL)] public static extern void chem_set_element_bond_limit(IntPtr ctx, int atomicNumber, byte maxBonds);
+
+        /// <summary>The bond limit in force for an element in this context. 255 means no limit.</summary>
+        [DllImport(DLL)] public static extern byte chem_element_bond_limit(IntPtr ctx, int atomicNumber);
+
+        /// <summary>Override the energy (kJ/mol) of a bond of the given order (1 to 3). Zero or less goes back to the built-in value.</summary>
+        [DllImport(DLL)] public static extern void chem_set_bond_energy(IntPtr ctx, int atomicNumberA, int atomicNumberB, byte order, float kjPerMol);
+
+        /// <summary>Sum of the energy of every bond, kJ/mol. The rise between two calls is the energy a reaction gave out.</summary>
+        [DllImport(DLL)] public static extern float chem_bond_energy_total(IntPtr ctx);
+
+        /// <summary>Keep atoms inside a sphere (a flask). A radius of zero or less removes it.</summary>
+        [DllImport(DLL)] public static extern void chem_set_walls(IntPtr ctx, float x, float y, float z, float radius);
+
+        /// <summary>Pull the temperature towards a target. tauFs = 0 uses 50 fs; a temperature of zero or less switches it off.</summary>
+        [DllImport(DLL)] public static extern void chem_set_thermostat(IntPtr ctx, float temperatureK, float tauFs);
+
+        /// <summary>Let heat break bonds, at this many attempts per femtosecond (0 is off). Works only while the thermostat is on.</summary>
+        [DllImport(DLL)] public static extern void chem_set_heat_breaking(IntPtr ctx, float attemptsPerFs);
 
         // ── Angles ───────────────────────────────────────────────────────────
         //

@@ -39,6 +39,12 @@ accessors, custom element registration.
   before (see that struct's own doc on why the rest wasn't exposed
   today).
 
+- Added the opt-in rule surface: `chem_set_bonding_mode`,
+  `chem_set_element_bond_limit`, `chem_element_bond_limit`,
+  `chem_set_bond_energy`, `chem_bond_energy_total`, `chem_set_walls`,
+  `chem_set_thermostat` and `chem_set_heat_breaking`. Thin wrappers over
+  `simulation/reaction.rs`.
+
 ### `simulation.rs`
 **What it does:** Core physics. LJ pairwise forces, velocity Verlet
 integration, bond formation and breaking, angle-bend forces.
@@ -147,6 +153,83 @@ integration, bond formation and breaking, angle-bend forces.
   and suppression (either side blocks a pair, LJ repulsion still
   applies, timed expiry, radius clear, stale handles).
 
+- `SimContext` carries the opt-in rules (`rules: reaction::Rules`).
+  `step` applies the wall before forces, lets heat break bonds before
+  `compute_bonds`, and applies the thermostat last. In
+  `BONDING_STRONGEST` mode `reaction::react` replaces Pass 2; in
+  `BONDING_LIMITED` mode Pass 2 skips full atoms. With no rule set, all of
+  these return at once. A comparison of the old and new libraries over 16
+  mixed cases (24,863 bond records) with the rules off gave identical
+  output.
+
+### `bond_data.rs`
+**What it does:** Default bond limit for each element and bond energies
+for element pairs, read only when bond limits or energies are used.
+
+**Decisions:**
+- A limit is the usual valence, counted as bond orders added up. Elements
+  without one usual valence in the table are unlimited. Nitrogen is 3 and
+  sulfur is 6. Any limit can be overridden at runtime.
+- A pair with no listed single bond gets Pauling's estimate,
+  `sqrt(D_AA * D_BB) + 96.5 * (electronegativity difference)^2`. An
+  element with no listed self bond counts as 150 kJ/mol in that formula.
+  A missing double or triple value stays missing, so that order cannot be
+  formed by the energy rule.
+- Energies are averages for bonds in gas molecules. They rank bonds well
+  enough for a game and are not a substitute for thermochemistry.
+
+**Sources of the energy values:**
+- Non-metal pairs: UT Austin general chemistry bond energy sheet
+  (https://gchem.cm.utexas.edu/pdf/helpsheets/bondenergies.pdf), the
+  LibreTexts bond energy appendix (including P-H, 322), openwa Pressbooks
+  (S=O, S-H) and the Michigan State University bond energy page
+  (https://www2.chemistry.msu.edu/faculty/reusch/OrgPage/bndenrgy.htm)
+  for S-O, P-P, P=O and C=S.
+- Metals and diatomic values: Y.-R. Luo, Bond Dissociation Energies,
+  Table 1 (https://wiki.ch.ic.ac.uk/images/5/54/CCbonddiss.pdf).
+
+**Tests:** symmetry and rising order, estimated single bonds for unlisted
+pairs, limits matching usual valence.
+
+### `simulation/reaction.rs`
+**What it does:** The opt-in rules: bond limits, "stronger bonds win",
+heat that breaks bonds, a spherical wall, a thermostat and a total bond
+energy readout.
+
+**Decisions:**
+- Every rule is off on a new context, so existing scenes keep their
+  behaviour.
+- "Stronger bonds win" is a greedy exchange. A change is proposed when it
+  raises total bond energy by more than 1 kJ/mol, including the cost of
+  freeing a slot on a full atom. Proposals are applied largest gain first,
+  and each atom takes part in at most one per step. It is a game rule, not
+  a model of reaction mechanisms, and it can settle in a local optimum.
+- A new bond needs the pair inside the usual distance window. An existing
+  pair only needs free slots to gain an order.
+- The highest bond order is 3 unless `chem_set_max_bond_order` was called.
+- Heat breaking lowers a bond by one order with probability
+  `rate * dt * exp(-dE / RT)`, using the thermostat's target temperature.
+  The split pair cannot rejoin for 100 fs. Without a thermostat nothing
+  breaks from heat.
+- The thermostat is Berendsen velocity scaling with the factor clamped to
+  0.8 to 1.25. The wall reflects outward velocity.
+- The random generator for heat breaking is seeded through a SplitMix64
+  finalizer (see Fixes and Problems).
+- Test observation, using `MixtureRunner` in the Unity package: with ten
+  units each of water, salt and carbon dioxide over five runs, 138 of 150
+  came out as the expected molecule with every rule on, and 16 of 150 with
+  proximity bonding, the same wall and thermostat, and no heating. Iron and oxygen gathered into one solid of the 2:3 ratio in 4 of 5
+  runs.
+
+### `simulation/reaction_tests.rs`
+**What it does:** Unit tests for the rules above.
+
+**Tests:** all rules off on a new context; valence exceeded in proximity
+mode and respected otherwise; limit override; double bond from free slots;
+caller chosen order ceiling; a weak partner given up for a stronger one;
+wall; thermostat; heat breaking hot and not cold; despawn with a cooling
+pair.
+
 ### `benches/bond_storage_compare.rs`
 **What it does:** Compares `MidVec` against `Vec` as the storage for
 `ctx.bonds`, on synthetic ring topologies with no physics involved, both
@@ -173,6 +256,10 @@ in the same process so runner-to-runner variance cancels out.
 - `rust-bench.yml` pipes `cargo bench` through `tee`. Without `pipefail`
   the job took `tee`'s exit code, so a compile error still showed green.
   The step now sets `shell: bash`, which turns `pipefail` on.
+
+- The delivery workflow commits with `[skip ci]`, which also stops
+  `build-rust-lib.yml`. After a delivered change to `rust_lib/**`, run
+  that workflow by hand.
 
 ## Fixes and Problems
 
@@ -206,6 +293,27 @@ in the same process so runner-to-runner variance cancels out.
 - The comment on `BondInfo.order` still said there was no downgrade path
   after the downgrade path landed, and the size note claimed `order` cost
   one byte when it really takes the struct from 12 to 16. Both corrected.
+
+- `init` seeds `Xorshift64` with the caller's number directly. Small seeds
+  (the Playground default 42 is one) give first draws near zero, so the
+  first atom starts 2.6 to 4 times faster than typical. Not changed,
+  because it would alter existing runs.
+- Rules are per context and are lost on reset, so a caller sets them again
+  after creating a new one.
+- With no bond limit, an atom accepts any number of partners. The limit
+  modes address this; the default is unchanged.
+
+### `bond_data.rs`
+- The lookup first returned nothing for an unlisted single bond on a pair
+  that had a listed double bond (P-O). It now falls back to the estimate.
+
+### `simulation/reaction.rs`
+- A test showed a bond breaking at 300 K. The cause was the near-zero
+  first draw of `Xorshift64` for small seeds. The seed is now mixed first.
+- Ionic and metallic solids are treated as ordinary bonds, so lattices are
+  only approximated.
+- Compounds that are not favoured by bond energy alone will not form from
+  loose atoms. Game recipes that need them should be authored.
 
 ### `benches/bond_storage_compare.rs`
 - Four hand-built `BondInfo` literals were missing `order`, which broke

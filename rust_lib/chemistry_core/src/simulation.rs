@@ -60,6 +60,13 @@ use crate::spatial_hash::SpatialHash;
 use mid_math::{Vec3, Vec3x4, f32x4, Xorshift64, MidVec};
 use mid_collections::{GenerationalIndex, GenerationalIndexAllocator, SparseSet};
 
+mod reaction;
+pub use reaction::{
+    bond_energy_total, element_bond_limit, set_bond_energy, set_bonding_mode,
+    set_element_bond_limit, set_heat_breaking, set_thermostat, set_walls, BONDING_LIMITED,
+    BONDING_PROXIMITY, BONDING_STRONGEST,
+};
+
 /// Boltzmann constant, eV/K.
 const K_B_EV_PER_K: f32 = 8.617_333e-5;
 /// amu -> eV*fs^2/A^2 (see module docs for the derivation).
@@ -471,6 +478,8 @@ pub struct SimContext {
     /// times (`AlembicPlaygroundController.stepsPerFrame`) before
     /// anything reads this. See `take_bond_events`'s own doc.
     bond_events_scratch: Vec<BondEvent>,
+    /// Opt-in chemistry rules, all off by default. See `reaction.rs`.
+    rules: reaction::Rules,
 }
 
 impl SimContext {
@@ -503,6 +512,7 @@ impl SimContext {
             order_upgraded_this_pass: Vec::new(),
             order_upgrades_scratch: Vec::new(),
             bond_events_scratch: Vec::new(),
+            rules: reaction::Rules::new(),
         }
     }
 }
@@ -746,6 +756,7 @@ pub fn clear_suppression_in_radius(ctx: &mut SimContext, center: [f32; 3], radiu
 /// changes.
 pub fn set_max_bond_order(ctx: &mut SimContext, max_order: u8) {
     ctx.bond_params.max_bond_order = max_order.clamp(1, 3);
+    ctx.rules.order_ceiling_set = true;
 }
 
 /// Drains every `BondEvent` accumulated since the last call to *this*
@@ -987,6 +998,7 @@ pub fn bond_total_count(ctx: &SimContext) -> usize {
 /// accumulators.
 pub fn init(ctx: &mut SimContext, temperature_k: f32, seed: u64) {
     let mut rng = Xorshift64::new_safe(seed);
+    ctx.rules.reseed(seed);
     let t = temperature_k.max(0.0);
     for a in ctx.atoms.iter_mut() {
         let sigma_v = (K_B_EV_PER_K * t / eff_mass(a.mass)).sqrt();
@@ -1051,6 +1063,8 @@ pub fn step(ctx: &mut SimContext, dt: f32, cutoff: f32) {
         }
     }
 
+    reaction::apply_walls(ctx);
+
     #[cfg(feature = "scalar-math")]
     compute_forces_scalar(ctx, cutoff);
     #[cfg(not(feature = "scalar-math"))]
@@ -1061,6 +1075,7 @@ pub fn step(ctx: &mut SimContext, dt: f32, cutoff: f32) {
     // borrow at the same call site. `BondParams` is `Copy`, so this is a
     // cheap stack copy, not a clone of anything heap-owned.
     let bond_params = ctx.bond_params;
+    reaction::heat_break(ctx, &bond_params, dt);
     compute_bonds(ctx, &bond_params, &AngleParams::default());
     compute_angles(ctx, &AngleParams::default());
 
@@ -1076,6 +1091,8 @@ pub fn step(ctx: &mut SimContext, dt: f32, cutoff: f32) {
             a.velocity = [new_v.x, new_v.y, new_v.z];
         }
     }
+
+    reaction::apply_thermostat(ctx, dt);
 }
 
 /// Rebuild `ctx.positions` from the current atom array and rebuild the
@@ -1436,6 +1453,14 @@ pub fn compute_bonds(ctx: &mut SimContext, params: &BondParams, angle_params: &A
     //    atom to at most one *new* edge and one order upgrade per call,
     //    so two simultaneous proposals touching the same atom don't both
     //    land in one pass. See module docs for why that cap exists.
+    // The "stronger bonds win" mode does its own pairing instead.
+    let mode = ctx.rules.mode();
+    if mode == reaction::BONDING_STRONGEST {
+        reaction::react(ctx, params, angle_params);
+        return;
+    }
+    let limited = mode == reaction::BONDING_LIMITED;
+
     let n = ctx.atoms.len();
     // Reused, not `Vec::new()`'d fresh — see `ctx.new_bonds_scratch`'s
     // own field doc for the bench that justifies this.
@@ -1451,6 +1476,9 @@ pub fn compute_bonds(ctx: &mut SimContext, params: &BondParams, angle_params: &A
         let pi_params = element_data::params(ctx.atoms[i].atomic_number);
         let react_i = element_data::reactivity_index(pi_params);
         if react_i <= 0.0 {
+            continue;
+        }
+        if limited && reaction::free_slots(ctx, i) == 0 {
             continue;
         }
 
@@ -1470,6 +1498,9 @@ pub fn compute_bonds(ctx: &mut SimContext, params: &BondParams, angle_params: &A
                     return;
                 }
                 if suppressed.contains(handles[j]) {
+                    return;
+                }
+                if limited && reaction::free_slots(ctx, j) == 0 {
                     return;
                 }
                 // Already bonded to this specific candidate? Not a fresh
@@ -1577,6 +1608,9 @@ pub fn compute_bonds(ctx: &mut SimContext, params: &BondParams, angle_params: &A
     let mut order_upgrades = core::mem::take(&mut ctx.order_upgrades_scratch);
     for (i_pos, j_pos, a, b, new_order, new_eq_len) in order_upgrades.drain(..) {
         if ctx.order_upgraded_this_pass[i_pos] || ctx.order_upgraded_this_pass[j_pos] {
+            continue;
+        }
+        if limited && (reaction::free_slots(ctx, i_pos) == 0 || reaction::free_slots(ctx, j_pos) == 0) {
             continue;
         }
         ctx.order_upgraded_this_pass[i_pos] = true;
